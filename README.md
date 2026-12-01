@@ -64,10 +64,24 @@ python ss_baselines/av_nav/run.py --run-type eval --exp-config ss_baselines/av_n
 ```
 python scripts/interactive_demo.py
 ```
-5. ***[New]*** Training continuous navigation agent 
+6. ***[New]*** Training continuous navigation agent
 ```
 python ss_baselines/av_nav/run.py --exp-config ss_baselines/av_nav/config/audionav/mp3d/train_telephone/audiogoal_depth_ddppo.yaml --model-dir data/models/ss2/mp3d/dav_nav CONTINUOUS True
 ```
+
+## Evaluate a trained Replica checkpoint
+
+Submit an evaluation job on MetaCentrum:
+```
+qsub -v TRAIN_EPISODES=1000 eval_baseline_ss1.sh
+```
+The script uses the latest checkpoint in `data/models/replica_audiogoal_depth_ss1` by default, evaluates a 1,000-episode training subset, and evaluates the available `val_telephone` and `test_telephone` splits. The complete training split has 106,818 episodes; set `TRAIN_EPISODES=106818` to evaluate all of them. Per-episode JSON, TensorBoard logs, CSV/JSON summaries, and an optional `evaluation_metrics.png` are saved under the model's `evaluations/` directory. Matplotlib is only needed for the graph. See [eval_baseline_ss1.sh](eval_baseline_ss1.sh) and [summarize_av_nav_eval.py](scripts/summarize_av_nav_eval.py).
+
+For a quick smoke test that uses one validation episode from one Replica scene, submit [eval_baseline_ss1_smoke.sh](eval_baseline_ss1_smoke.sh):
+```
+qsub eval_baseline_ss1_smoke.sh
+```
+It defaults to `apartment_2`, one episode, one worker, and the latest checkpoint. It stages only that scene and its local inputs (the RIR directory remains a shared-storage symlink). Override `SCENE`, `EPISODES`, `MODEL_DIR`, or `CHECKPOINT` with `qsub -v`, for example `qsub -v MODEL_DIR=/path/to/model,EPISODES=1 eval_baseline_ss1_smoke.sh`.
 
 ## SoundSpaces 1.0
 We provide acoustically realistic audio renderings for Replica and Matterport3D datasets. 

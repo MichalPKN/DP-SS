@@ -88,7 +88,7 @@ class PPOTrainer(BaseRLTrainer):
             max_grad_norm=ppo_cfg.max_grad_norm,
         )
 
-    def save_checkpoint(self, file_name: str) -> None:
+    def save_checkpoint(self, file_name: str, extra_state=None) -> None:
         r"""Save checkpoint with specified name.
 
         Args:
@@ -101,6 +101,8 @@ class PPOTrainer(BaseRLTrainer):
             "state_dict": self.agent.state_dict(),
             "config": self.config,
         }
+        if extra_state is not None:
+            checkpoint["extra_state"] = extra_state
         torch.save(
             checkpoint, os.path.join(self.config.CHECKPOINT_FOLDER, file_name)
         )
@@ -252,6 +254,32 @@ class PPOTrainer(BaseRLTrainer):
         if not os.path.isdir(self.config.CHECKPOINT_FOLDER):
             os.makedirs(self.config.CHECKPOINT_FOLDER)
         self._setup_actor_critic_agent(ppo_cfg)
+        start_update = self.config.RESUME_UPDATE
+        if start_update < 0 or start_update > self.config.NUM_UPDATES:
+            raise ValueError(
+                f"RESUME_UPDATE must be between 0 and {self.config.NUM_UPDATES}"
+            )
+        if self.config.RESUME_CHECKPOINT:
+            if not os.path.isfile(self.config.RESUME_CHECKPOINT):
+                raise FileNotFoundError(
+                    f"Resume checkpoint not found: {self.config.RESUME_CHECKPOINT}"
+                )
+            checkpoint = self.load_checkpoint(
+                self.config.RESUME_CHECKPOINT, map_location=self.device
+            )
+            self.agent.load_state_dict(checkpoint["state_dict"])
+            checkpoint_update = checkpoint.get("extra_state", {}).get(
+                "update", max(start_update - 1, 0)
+            )
+            logger.info(
+                "Resumed checkpoint=%s checkpoint_update=%d next_update=%d. "
+                "Optimizer state was not stored in the checkpoint.",
+                self.config.RESUME_CHECKPOINT,
+                checkpoint_update,
+                start_update,
+            )
+        elif start_update:
+            raise ValueError("RESUME_UPDATE requires RESUME_CHECKPOINT")
         logger.info(
             "agent number of parameters: {}".format(
                 sum(param.numel() for param in self.agent.parameters())
@@ -297,8 +325,9 @@ class PPOTrainer(BaseRLTrainer):
         env_time = 0
         pth_time = 0
         count_steps = 0
-        count_checkpoints = 0
-        start_update = 0
+        count_checkpoints = (
+            max((start_update - 1) // self.config.CHECKPOINT_INTERVAL + 1, 0)
+        )
         prev_time = 0
 
         if ppo_cfg.use_linear_lr_decay:
@@ -441,7 +470,10 @@ class PPOTrainer(BaseRLTrainer):
 
                 # checkpoint model
                 if update % self.config.CHECKPOINT_INTERVAL == 0:
-                    self.save_checkpoint(f"ckpt.{count_checkpoints}.pth")
+                    self.save_checkpoint(
+                        f"ckpt.{count_checkpoints}.pth",
+                        extra_state={"update": update, "step": count_steps},
+                    )
                     count_checkpoints += 1
 
             self.envs.close()

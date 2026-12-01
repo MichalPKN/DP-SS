@@ -88,7 +88,7 @@ class PPOTrainer(BaseRLTrainer):
             max_grad_norm=ppo_cfg.max_grad_norm,
         )
 
-    def save_checkpoint(self, file_name: str) -> None:
+    def save_checkpoint(self, file_name: str, extra_state=None) -> None:
         r"""Save checkpoint with specified name.
 
         Args:
@@ -101,6 +101,8 @@ class PPOTrainer(BaseRLTrainer):
             "state_dict": self.agent.state_dict(),
             "config": self.config,
         }
+        if extra_state is not None:
+            checkpoint["extra_state"] = extra_state
         torch.save(
             checkpoint, os.path.join(self.config.CHECKPOINT_FOLDER, file_name)
         )
@@ -116,6 +118,11 @@ class PPOTrainer(BaseRLTrainer):
         Returns:
             dict containing checkpoint info
         """
+        # CUSTOM CODE, copilot says: "This is a workaround for a bug in PyTorch 2.6+ where loading a checkpoint with a Habitat Config object fails due to pickling issues. By setting weights_only to False, we ensure that the entire checkpoint is loaded, including the Config object."
+        # Checkpoints include the Habitat Config object, so PyTorch 2.6+
+        # requires explicitly opting into full pickle loading.
+        kwargs.setdefault("weights_only", False)
+
         return torch.load(checkpoint_path, *args, **kwargs)
 
     def _collect_rollout_step(
@@ -245,6 +252,29 @@ class PPOTrainer(BaseRLTrainer):
         if not os.path.isdir(self.config.CHECKPOINT_FOLDER):
             os.makedirs(self.config.CHECKPOINT_FOLDER)
         self._setup_actor_critic_agent(ppo_cfg)
+        #CUSTOM CODE 
+        start_update = self.config.RESUME_UPDATE
+        if self.config.RESUME_CHECKPOINT:
+            if not os.path.isfile(self.config.RESUME_CHECKPOINT):
+                raise FileNotFoundError(
+                    f"Resume checkpoint not found: {self.config.RESUME_CHECKPOINT}"
+                )
+            checkpoint = self.load_checkpoint(
+                self.config.RESUME_CHECKPOINT, map_location=self.device
+            )
+            self.agent.load_state_dict(checkpoint["state_dict"])
+            checkpoint_update = checkpoint.get("extra_state", {}).get(
+                "update", max(start_update - 1, 0)
+            )
+            logger.info(
+                "RESUMED checkpoint=%s checkpoint_update=%d next_update=%d "
+                "(%.2f%% of %d) frames=%d. "
+                "Optimizer state was not stored in this checkpoint.",
+                self.config.RESUME_CHECKPOINT, checkpoint_update,
+                start_update, 100.0 * start_update / self.config.NUM_UPDATES,
+                self.config.NUM_UPDATES,
+                checkpoint_update * self.config.RL.PPO.num_steps * self.config.NUM_PROCESSES,
+            )
         logger.info(
             "agent number of parameters: {}".format(
                 sum(param.numel() for param in self.agent.parameters())
@@ -287,8 +317,14 @@ class PPOTrainer(BaseRLTrainer):
         t_start = time.time()
         env_time = 0
         pth_time = 0
-        count_steps = 0
-        count_checkpoints = 0
+        count_steps = (
+            start_update * ppo_cfg.num_steps * self.envs.num_envs
+        )
+        count_checkpoints = (
+            start_update // self.config.CHECKPOINT_INTERVAL + 1
+            if start_update > 0
+            else 0
+        )
 
         lr_scheduler = LambdaLR(
             optimizer=self.agent.optimizer,
@@ -298,7 +334,7 @@ class PPOTrainer(BaseRLTrainer):
         with TensorboardWriter(
             self.config.TENSORBOARD_DIR, flush_secs=self.flush_secs
         ) as writer:
-            for update in range(self.config.NUM_UPDATES):
+            for update in range(start_update, self.config.NUM_UPDATES):
                 if ppo_cfg.use_linear_lr_decay:
                     lr_scheduler.step()
 
@@ -359,9 +395,16 @@ class PPOTrainer(BaseRLTrainer):
 
                 # log stats
                 if update > 0 and update % self.config.LOG_INTERVAL == 0:
+                    elapsed = time.time() - t_start
+                    fps = count_steps / elapsed if elapsed > 0 else 0.0
+                    remaining_updates = max(self.config.NUM_UPDATES - update, 0)
+                    eta_seconds = remaining_updates / (update / elapsed) if update > 0 else 0
                     logger.info(
-                        "update: {}\tfps: {:.3f}\t".format(
-                            update, count_steps / (time.time() - t_start)
+                        "progress: update=%d/%d (%.2f%%) frames=%d fps=%.3f "
+                        "eta=%.1fh" % (
+                            update, self.config.NUM_UPDATES,
+                            100.0 * update / self.config.NUM_UPDATES,
+                            count_steps, fps, eta_seconds / 3600.0
                         )
                     )
 
@@ -391,7 +434,18 @@ class PPOTrainer(BaseRLTrainer):
 
                 # checkpoint model
                 if update % self.config.CHECKPOINT_INTERVAL == 0:
-                    self.save_checkpoint(f"ckpt.{count_checkpoints}.pth")
+                    checkpoint_path = os.path.join(
+                        self.config.CHECKPOINT_FOLDER,
+                        f"ckpt.{count_checkpoints}.pth",
+                    )
+                    self.save_checkpoint(
+                        f"ckpt.{count_checkpoints}.pth",
+                        extra_state={"update": update, "step": count_steps},
+                    )
+                    logger.info(
+                        "checkpoint_saved path=%s update=%d frames=%d",
+                        checkpoint_path, update, count_steps,
+                    )
                     count_checkpoints += 1
 
             self.envs.close()

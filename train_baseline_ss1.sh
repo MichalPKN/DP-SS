@@ -1,7 +1,7 @@
 #!/bin/bash
 #PBS -N ss1_av_wan
 #PBS -l select=1:ncpus=12:ngpus=1:mem=196gb:scratch_ssd=100gb:gpu_mem=16gb
-#PBS -l walltime=72:00:00
+#PBS -l walltime=96:00:00
 #PBS -j oe
 
 # Submit a smoke run with:

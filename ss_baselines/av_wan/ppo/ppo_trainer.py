@@ -118,6 +118,7 @@ class PPOTrainer(BaseRLTrainer):
         Returns:
             dict containing checkpoint info
         """
+        kwargs.setdefault("weights_only", False)
         return torch.load(checkpoint_path, *args, **kwargs)
 
     def _collect_rollout_step(

@@ -4,8 +4,11 @@
 #PBS -l walltime=96:00:00
 #PBS -j oe
 
-# Submit a smoke run with:
-# qsub -v TRAIN_MODE=smoke -l select=1:ncpus=2:ngpus=1:mem=32gb:scratch_ssd=100gb:gpu_mem=16gb -l walltime=02:00:00 train_ss1.sh
+# Submit from this repository to pin the job to a commit:
+# qsub -v TRAIN_COMMIT="$(git rev-parse HEAD)" train_ss1.sh
+# Without TRAIN_COMMIT, the job copies the live working tree when it starts.
+# Smoke run:
+# qsub -v TRAIN_COMMIT="$(git rev-parse HEAD)",TRAIN_MODE=smoke -l select=1:ncpus=2:ngpus=1:mem=32gb:scratch_ssd=100gb:gpu_mem=16gb -l walltime=02:00:00 train_ss1.sh
 NAME=ss1_av_wan_unheard
 TRAIN_SPLIT=train_multiple
 TRAIN_MODE="${TRAIN_MODE:-${1:-full}}"
@@ -28,6 +31,13 @@ esac
 
 # 1. Define your persistent storage directory (CHANGE THIS TO YOUR PATH)
 PROJECT_DIR="/storage/brno2/home/$USER/soundspaces/sound-spaces"
+TRAIN_COMMIT="${TRAIN_COMMIT:-}"
+if [ -n "$TRAIN_COMMIT" ]; then
+    TRAIN_COMMIT="$(git -C "$PROJECT_DIR" rev-parse --verify "${TRAIN_COMMIT}^{commit}")" || {
+        echo >&2 "TRAIN_COMMIT '$TRAIN_COMMIT' is not a valid commit in $PROJECT_DIR."
+        exit 2
+    }
+fi
 LOG_DIR="$PROJECT_DIR/logs"
 mkdir -p "$LOG_DIR"
 START_TIME="$(date +%Y%m%d_%H%M%S)"
@@ -41,6 +51,11 @@ test -n "$SCRATCHDIR" || { echo >&2 "Variable SCRATCHDIR is not set!"; exit 1; }
 
 echo "Job started on $(hostname) at $(date)"
 echo "Training mode: $TRAIN_MODE"
+if [ -n "$TRAIN_COMMIT" ]; then
+    echo "Training code commit: $TRAIN_COMMIT"
+else
+    echo "Training code source: live working tree at job start"
+fi
 echo "Training split: $TRAIN_SPLIT (unheard evaluation split: test_multiple_unheard)"
 echo "Live log: $LOG_FILE"
 nvidia-smi
@@ -54,12 +69,22 @@ echo "Copying dataset to local SSD scratch ($SCRATCHDIR)..."
 mkdir -p "$SCRATCHDIR/data"
 cp -r "$PROJECT_DIR/data/"* "$SCRATCHDIR/data/"
 
-# Move into the repo directory
-cd "$PROJECT_DIR"
-
-# Temporarily point the repo's data symlink (or path) to SCRATCHDIR if needed,
-# OR run directly from SCRATCHDIR by copying the code too:
-cp -r "$PROJECT_DIR/ss_baselines" "$PROJECT_DIR/soundspaces" "$PROJECT_DIR/configs" "$SCRATCHDIR/"
+if [ -n "$TRAIN_COMMIT" ]; then
+    # Extract committed code without changing the shared checkout.
+    (
+        set -o pipefail
+        git -C "$PROJECT_DIR" archive "$TRAIN_COMMIT" ss_baselines soundspaces configs |
+            tar -x -C "$SCRATCHDIR"
+    ) || {
+        echo >&2 "Failed to stage code from commit $TRAIN_COMMIT."
+        exit 1
+    }
+else
+    cp -r "$PROJECT_DIR/ss_baselines" "$PROJECT_DIR/soundspaces" "$PROJECT_DIR/configs" "$SCRATCHDIR/" || {
+        echo >&2 "Failed to copy the live working tree into scratch."
+        exit 1
+    }
+fi
 cd "$SCRATCHDIR"
 
 # Ensure Python can find both packages

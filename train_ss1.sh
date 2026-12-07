@@ -1,12 +1,13 @@
 #!/bin/bash
-#PBS -N ss1_av_wan
+#PBS -N ss1_av_wan_unheard
 #PBS -l select=1:ncpus=12:ngpus=1:mem=196gb:scratch_ssd=100gb:gpu_mem=16gb
 #PBS -l walltime=96:00:00
 #PBS -j oe
 
 # Submit a smoke run with:
-# qsub -v TRAIN_MODE=smoke -l select=1:ncpus=2:ngpus=1:mem=32gb:scratch_ssd=100gb:gpu_mem=16gb -l walltime=02:00:00 train_baseline_ss1.sh
-NAME=ss1_av_wan
+# qsub -v TRAIN_MODE=smoke -l select=1:ncpus=2:ngpus=1:mem=32gb:scratch_ssd=100gb:gpu_mem=16gb -l walltime=02:00:00 train_ss1.sh
+NAME=ss1_av_wan_unheard
+TRAIN_SPLIT=train_multiple
 TRAIN_MODE="${TRAIN_MODE:-${1:-full}}"
 case "$TRAIN_MODE" in
     full)
@@ -40,6 +41,7 @@ test -n "$SCRATCHDIR" || { echo >&2 "Variable SCRATCHDIR is not set!"; exit 1; }
 
 echo "Job started on $(hostname) at $(date)"
 echo "Training mode: $TRAIN_MODE"
+echo "Training split: $TRAIN_SPLIT (unheard evaluation split: test_multiple_unheard)"
 echo "Live log: $LOG_FILE"
 nvidia-smi
 
@@ -121,6 +123,7 @@ while true; do
         --exp-config ss_baselines/av_wan/config/audionav/replica/train_with_am.yaml \
         --model-dir "$MODEL_OUT" \
         "${TRAIN_ARGS[@]}" \
+        TASK_CONFIG.DATASET.SPLIT "$TRAIN_SPLIT" \
         TASK_CONFIG.SIMULATOR.USE_RENDERED_OBSERVATIONS True \
         "${RESUME_ARGS[@]}"
     EXIT_STATUS=$?

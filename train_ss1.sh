@@ -6,13 +6,40 @@
 
 # Submit from this repository to pin the job to a commit:
 # qsub -v TRAIN_COMMIT="$(git rev-parse HEAD)" train_ss1.sh
-# Without TRAIN_COMMIT, the job copies the live working tree when it starts.
+# Or select a branch without switching the current checkout:
+# qsub -v TRAIN_BRANCH=av_wan train_ss1.sh
+# Use TRAIN_BRANCH=origin/branch-name for an origin tracking branch.
+# TRAIN_BRANCH and TRAIN_COMMIT use committed code; uncommitted changes are excluded.
+# Without either, the job copies the live working tree (including uncommitted changes).
+# Select Matterport3D with: qsub -v TRAIN_DATASET=matterport train_ss1.sh
+# or with commit:
+# qsub -v TRAIN_COMMIT="$(git rev-parse HEAD)",TRAIN_DATASET=matterport train_ss1.sh
 # Smoke run:
 # qsub -v TRAIN_COMMIT="$(git rev-parse HEAD)",TRAIN_MODE=smoke -l select=1:ncpus=2:ngpus=1:mem=32gb:scratch_ssd=100gb:gpu_mem=16gb -l walltime=02:00:00 train_ss1.sh
 # or just
 # qsub -v TRAIN_MODE=smoke -l select=1:ncpus=2:ngpus=1:mem=32gb:scratch_ssd=100gb:gpu_mem=16gb -l walltime=02:00:00 train_ss1.sh
 NAME=ss1_av_wan_unheard
-TRAIN_SPLIT=train_multiple
+TRAIN_DATASET="${TRAIN_DATASET:-replica}"
+case "$TRAIN_DATASET" in
+    replica)
+        DATASET_KEY=replica
+        DATASET_CONFIG=ss_baselines/av_wan/config/audionav/replica/train_with_am.yaml
+        DEFAULT_TRAIN_SPLIT=train_multiple
+        SMOKE_SCENE=room_0
+        ;;
+    matterport|mp3d)
+        TRAIN_DATASET=matterport
+        DATASET_KEY=matterport
+        DATASET_CONFIG=ss_baselines/av_wan/config/audionav/mp3d/train_with_am.yaml
+        DEFAULT_TRAIN_SPLIT=train_telephone
+        SMOKE_SCENE=
+        ;;
+    *)
+        echo >&2 "Unknown TRAIN_DATASET '$TRAIN_DATASET'; expected 'replica' or 'matterport'."
+        exit 2
+        ;;
+esac
+TRAIN_SPLIT="${TRAIN_SPLIT:-$DEFAULT_TRAIN_SPLIT}"
 TRAIN_MODE="${TRAIN_MODE:-${1:-full}}"
 case "$TRAIN_MODE" in
     full)
@@ -23,17 +50,53 @@ case "$TRAIN_MODE" in
         TRAIN_MODE=smoke
         NAME="${NAME}_smoke_${PBS_JOBID:-$(date +%Y%m%d_%H%M%S)}"
         NUM_UPDATES=1
-        TRAIN_ARGS=(NUM_UPDATES "$NUM_UPDATES" NUM_PROCESSES 2 TASK_CONFIG.DATASET.CONTENT_SCENES "['room_0']")
+        TRAIN_ARGS=(NUM_UPDATES "$NUM_UPDATES" NUM_PROCESSES 2)
         ;;
     *)
         echo >&2 "Unknown TRAIN_MODE '$TRAIN_MODE'; expected 'full', 'smoke', or 'test'."
         exit 2
         ;;
 esac
+if [ "$TRAIN_MODE" = smoke ] && [ -n "$SMOKE_SCENE" ]; then
+    TRAIN_ARGS+=(TASK_CONFIG.DATASET.CONTENT_SCENES "['$SMOKE_SCENE']")
+fi
 
 # 1. Define your persistent storage directory (CHANGE THIS TO YOUR PATH)
 PROJECT_DIR="/storage/brno2/home/$USER/soundspaces/sound-spaces"
+TRAIN_BRANCH="${TRAIN_BRANCH:-}"
 TRAIN_COMMIT="${TRAIN_COMMIT:-}"
+if [ -n "$TRAIN_BRANCH" ] && [ -n "$TRAIN_COMMIT" ]; then
+    echo >&2 "Set only one of TRAIN_BRANCH or TRAIN_COMMIT."
+    exit 2
+fi
+if [ -n "$TRAIN_BRANCH" ]; then
+    if ! git check-ref-format --branch "$TRAIN_BRANCH" >/dev/null; then
+        echo >&2 "TRAIN_BRANCH '$TRAIN_BRANCH' is not a valid branch name."
+        exit 2
+    fi
+
+    if [[ "$TRAIN_BRANCH" == origin/* ]]; then
+        BRANCH_REFS=("refs/remotes/$TRAIN_BRANCH" "refs/heads/$TRAIN_BRANCH")
+    else
+        BRANCH_REFS=("refs/heads/$TRAIN_BRANCH" "refs/remotes/origin/$TRAIN_BRANCH")
+    fi
+    BRANCH_REF=
+    for REF in "${BRANCH_REFS[@]}"; do
+        if git -C "$PROJECT_DIR" rev-parse --verify --quiet "${REF}^{commit}" >/dev/null; then
+            BRANCH_REF="$REF"
+            break
+        fi
+    done
+    if [ -z "$BRANCH_REF" ]; then
+        echo >&2 "TRAIN_BRANCH '$TRAIN_BRANCH' was not found as a local branch or origin tracking branch in $PROJECT_DIR."
+        echo >&2 "Fetch the branch first, or set TRAIN_COMMIT to a commit hash."
+        exit 2
+    fi
+    TRAIN_COMMIT="$(git -C "$PROJECT_DIR" rev-parse --verify "${BRANCH_REF}^{commit}")" || {
+        echo >&2 "Failed to resolve TRAIN_BRANCH '$TRAIN_BRANCH' to a commit."
+        exit 2
+    }
+fi
 if [ -n "$TRAIN_COMMIT" ]; then
     TRAIN_COMMIT="$(git -C "$PROJECT_DIR" rev-parse --verify "${TRAIN_COMMIT}^{commit}")" || {
         echo >&2 "TRAIN_COMMIT '$TRAIN_COMMIT' is not a valid commit in $PROJECT_DIR."
@@ -53,12 +116,16 @@ test -n "$SCRATCHDIR" || { echo >&2 "Variable SCRATCHDIR is not set!"; exit 1; }
 
 echo "Job started on $(hostname) at $(date)"
 echo "Training mode: $TRAIN_MODE"
-if [ -n "$TRAIN_COMMIT" ]; then
+echo "Training dataset: $TRAIN_DATASET"
+if [ -n "$TRAIN_BRANCH" ]; then
+    echo "Training code branch: $TRAIN_BRANCH"
+    echo "Training code commit: $TRAIN_COMMIT"
+elif [ -n "$TRAIN_COMMIT" ]; then
     echo "Training code commit: $TRAIN_COMMIT"
 else
     echo "Training code source: live working tree at job start"
 fi
-echo "Training split: $TRAIN_SPLIT (unheard evaluation split: test_multiple_unheard)"
+echo "Training split: $TRAIN_SPLIT"
 echo "Live log: $LOG_FILE"
 nvidia-smi
 
@@ -106,9 +173,9 @@ export MALLOC_TRIM_THRESHOLD_=0
 # Limit the number of memory arenas to prevent multiprocessing memory bloat
 export MALLOC_ARENA_MAX=2
 
-# 4. Run the SoundSpaces 1.0 AV-WAN baseline on Replica.
+# 4. Run the SoundSpaces 1.0 AV-WAN baseline on the selected dataset.
 # True uses the pre-rendered RIRs and scene observations from SoundSpaces 1.0.
-MODEL_OUT="$PROJECT_DIR/data/models/replica_audiogoal_depth_$NAME"
+MODEL_OUT="$PROJECT_DIR/data/models/${DATASET_KEY}_audiogoal_depth_$NAME"
 mkdir -p "$MODEL_OUT"
 MONITOR_LOG="$LOG_DIR/ram_monitor_${PBS_JOBID}.log"
 
@@ -147,7 +214,7 @@ while true; do
     timeout --signal=TERM --kill-after=120s "$((HOURS_PER_CHUNK * 3600))s" \
         stdbuf -oL -eL python -u ss_baselines/av_wan/run.py \
         --run-type train \
-        --exp-config ss_baselines/av_wan/config/audionav/replica/train_with_am.yaml \
+        --exp-config "$DATASET_CONFIG" \
         --model-dir "$MODEL_OUT" \
         "${TRAIN_ARGS[@]}" \
         TASK_CONFIG.DATASET.SPLIT "$TRAIN_SPLIT" \

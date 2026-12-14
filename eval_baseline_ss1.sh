@@ -6,9 +6,9 @@
 
 set -euo pipefail
 
+MODEL_NAME="${MODEL_NAME:-av_nav}"
 PROJECT_DIR="${PROJECT_DIR:-/storage/brno2/home/$USER/soundspaces/sound-spaces}"
 MODEL_DIR="${MODEL_DIR:-$PROJECT_DIR/data/models/replica_audiogoal_depth_ss1}"
-CONDA_ENV="${CONDA_ENV:-$HOME/.conda/envs/ss}"
 TRAIN_EPISODES="${TRAIN_EPISODES:-1000}"
 VAL_EPISODES="${VAL_EPISODES:-500}"
 TEST_EPISODES="${TEST_EPISODES:-1000}"
@@ -191,9 +191,9 @@ while [ "$index" -lt "${#SPLITS[@]}" ]; do
     episode_count="${EPISODE_COUNTS[$index]}"
     echo
     echo "===== Evaluating $split ($episode_count episodes) at $(date) ====="
-    python -u ss_baselines/av_nav/run.py \
+    python -u "ss_baselines/$MODEL_NAME/run.py" \
         --run-type eval \
-        --exp-config ss_baselines/av_nav/config/audionav/replica/train_telephone/audiogoal_depth.yaml \
+        --exp-config "ss_baselines/$MODEL_NAME/config/audionav/replica/train_telephone/audiogoal_depth.yaml" \
         --model-dir "$SCRATCHDIR/results/$split" \
         EVAL_CKPT_PATH_DIR "$CHECKPOINT_IN_SCRATCH" \
         EVAL.SPLIT "$split" \

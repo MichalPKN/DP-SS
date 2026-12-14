@@ -9,6 +9,8 @@
 # Without TRAIN_COMMIT, the job copies the live working tree when it starts.
 # Smoke run:
 # qsub -v TRAIN_COMMIT="$(git rev-parse HEAD)",TRAIN_MODE=smoke -l select=1:ncpus=2:ngpus=1:mem=32gb:scratch_ssd=100gb:gpu_mem=16gb -l walltime=02:00:00 train_ss1.sh
+# or just
+# qsub -v TRAIN_MODE=smoke -l select=1:ncpus=2:ngpus=1:mem=32gb:scratch_ssd=100gb:gpu_mem=16gb -l walltime=02:00:00 train_ss1.sh
 NAME=ss1_av_wan_unheard
 TRAIN_SPLIT=train_multiple
 TRAIN_MODE="${TRAIN_MODE:-${1:-full}}"

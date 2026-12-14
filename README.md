@@ -83,6 +83,14 @@ qsub eval_baseline_ss1_smoke.sh
 ```
 It defaults to `apartment_2`, one episode, one worker, and the latest checkpoint. It stages only that scene and its local inputs (the RIR directory remains a shared-storage symlink). Override `SCENE`, `EPISODES`, `MODEL_DIR`, or `CHECKPOINT` with `qsub -v`, for example `qsub -v MODEL_DIR=/path/to/model,EPISODES=1 eval_baseline_ss1_smoke.sh`.
 
+## Evaluate AV-WaN on the unheard split
+
+Submit [eval_ss1_unheard.sh](eval_ss1_unheard.sh) to evaluate the latest checkpoint from [train_ss1.sh](train_ss1.sh) on `test_multiple_unheard`:
+```
+qsub eval_ss1_unheard.sh
+```
+By default, the job evaluates every episode in the split. Set `MODEL_DIR` or `CHECKPOINT` to select a different trained model/checkpoint, `EPISODES` to cap the evaluation, or `NUM_PROCESSES` to change the number of workers. Per-episode JSON, TensorBoard logs, and summary reports are saved under the model's `evaluations/` directory.
+
 ## SoundSpaces 1.0
 We provide acoustically realistic audio renderings for Replica and Matterport3D datasets. 
 The audio renderings exist in the form of pre-rendered room impulse responses (RIR), which allows 

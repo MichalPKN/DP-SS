@@ -1,9 +1,17 @@
 #!/bin/bash
-#PBS -N ss1_av_wan_unheard
+#PBS -N ss1_av_wan
 #PBS -l select=1:ncpus=12:ngpus=1:mem=196gb:scratch_ssd=100gb:gpu_mem=16gb
 #PBS -l walltime=96:00:00
 #PBS -j oe
 
+# Choose TRAIN_MODEL=av_wan_stereo to train the stereo/IPD and audio-guided
+# depth-attention variant; the original AV-WAN remains the default.
+# Example: qsub -v TRAIN_MODEL=av_wan_stereo train_ss1.sh
+# smoke version: qsub -v TRAIN_MODEL=av_wan_stereo,TRAIN_MODE=smoke -l select=1:ncpus=2:ngpus=1:mem=32gb:scratch_ssd=100gb:gpu_mem=16gb -l walltime=02:00:00 train_ss1.sh
+# TRAIN_PROFILE=heard (default) uses train_telephone; unheard uses train_multiple.
+# The profile is also included in NAME. TRAIN_SPLIT can override its default.
+# Use test_multiple_unheard for evaluation, not as a training split.
+# Example: qsub -v TRAIN_PROFILE=unheard train_ss1.sh
 # Submit from this repository to pin the job to a commit:
 # qsub -v TRAIN_COMMIT="$(git rev-parse HEAD)" train_ss1.sh
 # Or select a branch without switching the current checkout:
@@ -11,27 +19,47 @@
 # Use TRAIN_BRANCH=origin/branch-name for an origin tracking branch.
 # TRAIN_BRANCH and TRAIN_COMMIT use committed code; uncommitted changes are excluded.
 # Without either, the job copies the live working tree (including uncommitted changes).
+# Heard and unheard profiles are available for both Replica and Matterport3D.
 # Select Matterport3D with: qsub -v TRAIN_DATASET=matterport train_ss1.sh
+# Unheard splits are for evaluation; use eval_ss1_unheard.sh after training.
 # or with commit:
 # qsub -v TRAIN_COMMIT="$(git rev-parse HEAD)",TRAIN_DATASET=matterport train_ss1.sh
 # Smoke run:
 # qsub -v TRAIN_COMMIT="$(git rev-parse HEAD)",TRAIN_MODE=smoke -l select=1:ncpus=2:ngpus=1:mem=32gb:scratch_ssd=100gb:gpu_mem=16gb -l walltime=02:00:00 train_ss1.sh
 # or just
 # qsub -v TRAIN_MODE=smoke -l select=1:ncpus=2:ngpus=1:mem=32gb:scratch_ssd=100gb:gpu_mem=16gb -l walltime=02:00:00 train_ss1.sh
-NAME=ss1_av_wan_unheard
+TRAIN_MODEL="${TRAIN_MODEL:-av_wan}"
+MODEL_ARGS=()
+case "$TRAIN_MODEL" in
+    av_wan)
+        ;;
+    av_wan_stereo)
+        MODEL_ARGS=(
+            STEREO_ATTENTION True
+            ENCODE_DEPTH True
+            TASK_CONFIG.TASK.SPECTROGRAM_SENSOR.TYPE StereoSpectrogramSensor
+        )
+        ;;
+    *)
+        echo >&2 "Unknown TRAIN_MODEL '$TRAIN_MODEL'; expected 'av_wan' or 'av_wan_stereo'."
+        exit 2
+        ;;
+esac
 TRAIN_DATASET="${TRAIN_DATASET:-replica}"
 case "$TRAIN_DATASET" in
     replica)
         DATASET_KEY=replica
         DATASET_CONFIG=ss_baselines/av_wan/config/audionav/replica/train_with_am.yaml
-        DEFAULT_TRAIN_SPLIT=train_multiple
+        HEARD_TRAIN_SPLIT=train_telephone
+        UNHEARD_TRAIN_SPLIT=train_multiple
         SMOKE_SCENE=room_0
         ;;
     matterport|mp3d)
         TRAIN_DATASET=matterport
         DATASET_KEY=matterport
         DATASET_CONFIG=ss_baselines/av_wan/config/audionav/mp3d/train_with_am.yaml
-        DEFAULT_TRAIN_SPLIT=train_telephone
+        HEARD_TRAIN_SPLIT=train_telephone
+        UNHEARD_TRAIN_SPLIT=train_multiple
         SMOKE_SCENE=
         ;;
     *)
@@ -39,7 +67,21 @@ case "$TRAIN_DATASET" in
         exit 2
         ;;
 esac
+TRAIN_PROFILE="${TRAIN_PROFILE:-heard}"
+case "$TRAIN_PROFILE" in
+    heard)
+        DEFAULT_TRAIN_SPLIT="$HEARD_TRAIN_SPLIT"
+        ;;
+    unheard)
+        DEFAULT_TRAIN_SPLIT="$UNHEARD_TRAIN_SPLIT"
+        ;;
+    *)
+        echo >&2 "Unknown TRAIN_PROFILE '$TRAIN_PROFILE'; expected 'heard' or 'unheard'."
+        exit 2
+        ;;
+esac
 TRAIN_SPLIT="${TRAIN_SPLIT:-$DEFAULT_TRAIN_SPLIT}"
+NAME="${NAME:-ss1_${TRAIN_MODEL}_${TRAIN_PROFILE}}"
 TRAIN_MODE="${TRAIN_MODE:-${1:-full}}"
 case "$TRAIN_MODE" in
     full)
@@ -115,6 +157,8 @@ exec > >(tee -a "$LOG_FILE") 2>&1
 test -n "$SCRATCHDIR" || { echo >&2 "Variable SCRATCHDIR is not set!"; exit 1; }
 
 echo "Job started on $(hostname) at $(date)"
+echo "Training model: $TRAIN_MODEL"
+echo "Training profile: $TRAIN_PROFILE"
 echo "Training mode: $TRAIN_MODE"
 echo "Training dataset: $TRAIN_DATASET"
 if [ -n "$TRAIN_BRANCH" ]; then
@@ -217,6 +261,7 @@ while true; do
         --exp-config "$DATASET_CONFIG" \
         --model-dir "$MODEL_OUT" \
         "${TRAIN_ARGS[@]}" \
+        "${MODEL_ARGS[@]}" \
         TASK_CONFIG.DATASET.SPLIT "$TRAIN_SPLIT" \
         TASK_CONFIG.SIMULATOR.USE_RENDERED_OBSERVATIONS True \
         "${RESUME_ARGS[@]}"

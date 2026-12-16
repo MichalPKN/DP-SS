@@ -17,7 +17,11 @@ from ss_baselines.common.utils import CategoricalNetWithMask
 from ss_baselines.av_nav.models.rnn_state_encoder import RNNStateEncoder
 from ss_baselines.av_wan.models.visual_cnn import VisualCNN
 from ss_baselines.av_wan.models.map_cnn import MapCNN
-from ss_baselines.av_wan.models.audio_cnn import AudioCNN
+from ss_baselines.av_wan.models.audio_cnn import AudioCNN, StereoAwareAudioCNN
+from ss_baselines.av_wan.models.stereo_fusion import (
+    AudioGuidedVisualFusion,
+    SpatialDepthEncoder,
+)
 
 DUAL_GOAL_DELIMITER = ','
 
@@ -100,7 +104,8 @@ class AudioNavBaselinePolicy(Policy):
             action_map_size,
             hidden_size=512,
             encode_rgb=False,
-            encode_depth=False
+            encode_depth=False,
+            stereo_attention=False,
     ):
         super().__init__(
             AudioNavBaselineNet(
@@ -108,7 +113,8 @@ class AudioNavBaselinePolicy(Policy):
                 hidden_size=hidden_size,
                 goal_sensor_uuid=goal_sensor_uuid,
                 encode_rgb=encode_rgb,
-                encode_depth=encode_depth
+                encode_depth=encode_depth,
+                stereo_attention=stereo_attention,
             ),
             # action_space.n,
             action_map_size ** 2,
@@ -142,36 +148,68 @@ class AudioNavBaselineNet(Net):
     goal vector with CNN's output and passes that through RNN.
     """
 
-    def __init__(self, observation_space, hidden_size, goal_sensor_uuid, encode_rgb, encode_depth):
+    def __init__(
+        self,
+        observation_space,
+        hidden_size,
+        goal_sensor_uuid,
+        encode_rgb,
+        encode_depth,
+        stereo_attention=False,
+    ):
         super().__init__()
         self.goal_sensor_uuid = goal_sensor_uuid
         self._hidden_size = hidden_size
         self._spectrogram = False
         self._gm = 'gm' in observation_space.spaces
         self._am = 'am' in observation_space.spaces
-
         self._spectrogram = 'spectrogram' == self.goal_sensor_uuid
-        self.visual_encoder = VisualCNN(observation_space, hidden_size, encode_rgb, encode_depth)
+        self._stereo_attention = stereo_attention
+        if self._stereo_attention:
+            if not self._spectrogram or not encode_depth:
+                raise ValueError(
+                    "Stereo attention requires spectrogram and depth inputs."
+                )
+            self.visual_encoder = None
+            self.spatial_visual_encoder = SpatialDepthEncoder(
+                observation_space, hidden_size
+            )
+            self.audio_visual_fusion = AudioGuidedVisualFusion(hidden_size)
+        else:
+            self.visual_encoder = VisualCNN(
+                observation_space, hidden_size, encode_rgb, encode_depth
+            )
+            self.spatial_visual_encoder = None
+            self.audio_visual_fusion = None
+
         if self._spectrogram:
-            self.audio_encoder = AudioCNN(observation_space, hidden_size)
+            audio_encoder = (
+                StereoAwareAudioCNN if self._stereo_attention else AudioCNN
+            )
+            self.audio_encoder = audio_encoder(observation_space, hidden_size)
         if self._gm:
             self.gm_encoder = MapCNN(observation_space, hidden_size, map_type='gm')
         if self._am:
             self.am_encoder = MapCNN(observation_space, hidden_size, map_type='am')
 
-        rnn_input_size = (0 if self.is_blind else self._hidden_size) + \
-                         (self._hidden_size if self._spectrogram else 0) + \
-                         (self._hidden_size if self._gm else 0) + \
-                         (self._hidden_size if self._am else 0)
+        if self._stereo_attention:
+            rnn_input_size = self._hidden_size + \
+                             (self._hidden_size if self._gm else 0) + \
+                             (self._hidden_size if self._am else 0)
+        else:
+            rnn_input_size = (0 if self.is_blind else self._hidden_size) + \
+                             (self._hidden_size if self._spectrogram else 0) + \
+                             (self._hidden_size if self._gm else 0) + \
+                             (self._hidden_size if self._am else 0)
         self.state_encoder = RNNStateEncoder(rnn_input_size, self._hidden_size)
 
-        if 'rgb' in observation_space.spaces and encode_rgb:
+        if not self._stereo_attention and 'rgb' in observation_space.spaces and encode_rgb:
             rgb_shape = observation_space.spaces['rgb'].shape
             summary(self.visual_encoder.cnn, (rgb_shape[2], rgb_shape[0], rgb_shape[1]), device='cpu')
-        if 'depth' in observation_space.spaces and encode_depth:
+        if not self._stereo_attention and 'depth' in observation_space.spaces and encode_depth:
             depth_shape = observation_space.spaces['depth'].shape
             summary(self.visual_encoder.cnn, (depth_shape[2], depth_shape[0], depth_shape[1]), device='cpu')
-        if 'spectrogram' in observation_space.spaces:
+        if 'spectrogram' in observation_space.spaces and not self._stereo_attention:
             audio_shape = observation_space.spaces['spectrogram'].shape
             summary(self.audio_encoder.cnn, (audio_shape[2], audio_shape[0], audio_shape[1]), device='cpu')
         if self._gm:
@@ -189,6 +227,8 @@ class AudioNavBaselineNet(Net):
 
     @property
     def is_blind(self):
+        if self._stereo_attention:
+            return self.spatial_visual_encoder is None
         return self.visual_encoder.is_blind
 
     @property
@@ -198,13 +238,19 @@ class AudioNavBaselineNet(Net):
     def forward(self, observations, rnn_hidden_states, prev_actions, masks):
         x = []
 
-        if self._spectrogram:
+        if self._stereo_attention:
+            audio_features = self.audio_encoder(observations)
+            visual_tokens = self.spatial_visual_encoder(observations)
+            x.append(
+                self.audio_visual_fusion(audio_features, visual_tokens)
+            )
+        elif self._spectrogram:
             x.append(self.audio_encoder(observations))
         if self._gm:
             x.append(self.gm_encoder(observations))
         if self._am:
             x.append(self.am_encoder(observations))
-        if not self.is_blind:
+        if not self._stereo_attention and not self.is_blind:
             x.append(self.visual_encoder(observations))
 
         x1 = torch.cat(x, dim=1)

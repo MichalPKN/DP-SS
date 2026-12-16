@@ -83,13 +83,16 @@ qsub eval_baseline_ss1_smoke.sh
 ```
 It defaults to `apartment_2`, one episode, one worker, and the latest checkpoint. It stages only that scene and its local inputs (the RIR directory remains a shared-storage symlink). Override `SCENE`, `EPISODES`, `MODEL_DIR`, or `CHECKPOINT` with `qsub -v`, for example `qsub -v MODEL_DIR=/path/to/model,EPISODES=1 eval_baseline_ss1_smoke.sh`.
 
-## Evaluate AV-WaN on the unheard split
+## Train and evaluate AV-WaN profiles
 
-Submit [eval_ss1_unheard.sh](eval_ss1_unheard.sh) to evaluate the latest checkpoint from [train_ss1.sh](train_ss1.sh) on `test_multiple_unheard`:
+Use the same `PROFILE` value with [train_ss1.sh](train_ss1.sh) and [eval_ss1.sh](eval_ss1.sh). `heard` trains on `train_telephone` and evaluates on all three splits: `train_telephone`, `val_telephone`, and `test_telephone`. `unheard` trains on `train_multiple` and evaluates on `train_multiple`, `val_multiple_unheard`, and `test_multiple_unheard`.
+
+For example, train and evaluate all unheard splits:
 ```
-qsub eval_ss1_unheard.sh
+qsub -v PROFILE=unheard train_ss1.sh
+qsub -v PROFILE=unheard eval_ss1.sh
 ```
-By default, the job evaluates every episode in the split. Set `MODEL_DIR` or `CHECKPOINT` to select a different trained model/checkpoint, `EPISODES` to cap the evaluation, or `NUM_PROCESSES` to change the number of workers. Per-episode JSON, TensorBoard logs, and summary reports are saved under the model's `evaluations/` directory.
+The evaluation job defaults to at most 1,000 episodes from the train split and all episodes from validation and test. Set `TRAIN_EVAL_EPISODES` to change the train-split cap; `EPISODES` sets the same cap for all three splits. Smoke mode evaluates one episode with one worker from each split. `EVAL_DATASET=matterport` selects Matterport3D. Set `MODEL_FOLDER` to a model folder name, or use `NAME` with the same suffix as [train_ss1.sh](train_ss1.sh). `MODEL_DIR` remains available to provide the full model path, and `CHECKPOINT` can select a specific checkpoint. Set `TRAIN_MODEL=av_wan_stereo` when evaluating that model variant. Per-episode JSON and TensorBoard logs are saved in separate split subdirectories; combined summary reports are saved under the model's `evaluations/` directory.
 
 ## SoundSpaces 1.0
 We provide acoustically realistic audio renderings for Replica and Matterport3D datasets. 

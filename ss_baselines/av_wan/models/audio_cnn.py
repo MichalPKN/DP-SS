@@ -88,3 +88,79 @@ class AudioCNN(nn.Module):
         cnn_input = torch.cat(cnn_input, dim=1)
 
         return self.cnn(cnn_input)
+
+
+class StereoAwareAudioCNN(nn.Module):
+    def __init__(self, observation_space, output_size):
+        super().__init__()
+        spectrogram_shape = observation_space.spaces["spectrogram"].shape
+        if spectrogram_shape[2] != 4:
+            raise ValueError(
+                "Stereo-aware audio expects four spectrogram channels "
+                "(left/right magnitude and IPD cosine/sine)."
+            )
+
+        cnn_dims = np.array(spectrogram_shape[:2], dtype=np.float32)
+        if cnn_dims[0] < 30 or cnn_dims[1] < 30:
+            kernel_sizes = [(5, 5), (3, 3), (3, 3)]
+            strides = [(2, 2), (2, 2), (1, 1)]
+        else:
+            kernel_sizes = [(8, 8), (4, 4), (3, 3)]
+            strides = [(4, 4), (2, 2), (1, 1)]
+
+        def make_stem(in_channels):
+            return nn.Sequential(
+                nn.Conv2d(
+                    in_channels, 32, kernel_size=kernel_sizes[0],
+                    stride=strides[0]
+                ),
+                nn.ReLU(True),
+                nn.Conv2d(
+                    32, 64, kernel_size=kernel_sizes[1], stride=strides[1]
+                ),
+                nn.ReLU(True),
+                nn.Conv2d(
+                    64, 32, kernel_size=kernel_sizes[2], stride=strides[2]
+                ),
+                nn.ReLU(True),
+            )
+
+        self.ear_stem = make_stem(1)
+        self.phase_stem = make_stem(2)
+        self.stereo_attention = nn.MultiheadAttention(
+            embed_dim=32, num_heads=4, batch_first=True
+        )
+        self.stereo_norm = nn.LayerNorm(32)
+        self.projection = nn.Sequential(
+            nn.Conv2d(128, 64, kernel_size=1),
+            nn.ReLU(True),
+            nn.AdaptiveAvgPool2d((1, 1)),
+            nn.Flatten(),
+            nn.Linear(64, output_size),
+            nn.ReLU(True),
+        )
+
+        for module in (self.ear_stem, self.phase_stem, self.projection):
+            layer_init(module)
+
+    def forward(self, observations):
+        spectrogram = observations["spectrogram"].permute(0, 3, 1, 2)
+        left = self.ear_stem(spectrogram[:, 0:1])
+        right = self.ear_stem(spectrogram[:, 1:2])
+        phase = self.phase_stem(spectrogram[:, 2:4])
+
+        left_tokens = left.flatten(2).transpose(1, 2)
+        right_tokens = right.flatten(2).transpose(1, 2)
+        attended, _ = self.stereo_attention(
+            query=left_tokens,
+            key=right_tokens,
+            value=right_tokens,
+            need_weights=False,
+        )
+        attended = self.stereo_norm(left_tokens + attended)
+        attended = attended.transpose(1, 2).reshape_as(left)
+
+        stereo_features = torch.cat(
+            [left, right, attended, phase], dim=1
+        )
+        return self.projection(stereo_features)

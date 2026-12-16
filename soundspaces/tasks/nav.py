@@ -105,6 +105,49 @@ class SpectrogramSensor(Sensor):
         return spectrogram
 
 
+@registry.register_sensor
+class StereoSpectrogramSensor(SpectrogramSensor):
+    @staticmethod
+    def compute_spectrogram(audio_data):
+        stfts = [
+            librosa.stft(
+                channel, n_fft=512, hop_length=160, win_length=400
+            )
+            for channel in audio_data
+        ]
+        magnitudes = np.stack(
+            [
+                np.log1p(
+                    block_reduce(
+                        np.abs(stft), block_size=(4, 4), func=np.mean
+                    )
+                )
+                for stft in stfts
+            ],
+            axis=0,
+        )
+        magnitude_mean = magnitudes.mean()
+        magnitude_std = max(float(magnitudes.std()), 1e-6)
+        magnitudes = (magnitudes - magnitude_mean) / magnitude_std
+
+        cross_spectrum = stfts[0] * np.conj(stfts[1])
+        cross_magnitude = np.maximum(np.abs(cross_spectrum), 1e-8)
+        ipd_cos = block_reduce(
+            cross_spectrum.real / cross_magnitude,
+            block_size=(4, 4),
+            func=np.mean,
+        )
+        ipd_sin = block_reduce(
+            cross_spectrum.imag / cross_magnitude,
+            block_size=(4, 4),
+            func=np.mean,
+        )
+
+        return np.stack(
+            [magnitudes[0], magnitudes[1], ipd_cos, ipd_sin], axis=-1
+        ).astype(np.float32)
+
+
 @registry.register_measure
 class NormalizedDistanceToGoal(Measure):
     r""" Distance to goal the episode ends

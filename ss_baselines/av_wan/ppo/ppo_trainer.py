@@ -72,6 +72,7 @@ class PPOTrainer(BaseRLTrainer):
             masking=self.config.MASKING,
             encode_rgb=self.config.ENCODE_RGB,
             encode_depth=self.config.ENCODE_DEPTH,
+            stereo_attention=self.config.STEREO_ATTENTION,
             action_map_size=self.config.TASK_CONFIG.TASK.ACTION_MAP.MAP_SIZE
         )
         self.actor_critic.to(self.device)
